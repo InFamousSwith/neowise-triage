@@ -9,6 +9,12 @@
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
     pre { white-space: pre-wrap; }
+    h2 { margin: 1rem 0 .25rem; font-size: 1rem; }
+    #status { margin: 1rem 0; padding: .5rem .75rem; border-left: .25rem solid #888; background: #f3f3f3; }
+    #status[data-state="manual"] { border-color: #c0392b; background: #fdecea; }
+    #status[data-state="invalid"] { border-color: #b7791f; background: #fff8e1; }
+    #status[data-state="ready"] { border-color: #2f855a; background: #e8f5ee; }
+    #draft { margin: 0; padding: .5rem .75rem; border: 1px solid #ccc; }
   </style>
 </head>
 <body>
@@ -18,18 +24,71 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+  <div id="output" aria-live="polite">
+    <p id="status" hidden></p>
+    <div id="triage" hidden>
+      <h2>Тема</h2>
+      <p id="topic"></p>
+      <h2>Черновик ответа</h2>
+      <pre id="draft"></pre>
+    </div>
+  </div>
   <script type="module">
+    import { describeResult, describeLoading, describeEmptyInput } from "/triage-view.mjs";
+
+    const REQUEST_TIMEOUT_MS = 5000;
     const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const message = document.querySelector("#message");
+    const status = document.querySelector("#status");
+    const triage = document.querySelector("#triage");
+    const topic = document.querySelector("#topic");
+    const draft = document.querySelector("#draft");
+
+    let latestRequest = 0;
+    let activeController = null;
+
+    function render(view) {
+      status.hidden = false;
+      status.dataset.state = view.state;
+      status.textContent = view.message;
+      const ready = view.state === "ready";
+      triage.hidden = !ready;
+      topic.textContent = ready ? view.topic : "";
+      draft.textContent = ready ? view.draft : "";
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const requestId = ++latestRequest;
+      activeController?.abort();
+      activeController = null;
+
+      const text = message.value;
+      if (text.trim() === "") {
+        render(describeEmptyInput());
+        return;
+      }
+
+      const controller = new AbortController();
+      activeController = controller;
+      render(describeLoading());
+
+      let view;
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        });
+        const body = await reply.json().catch(() => null);
+        view = describeResult(reply.status, body);
+      } catch {
+        view = describeResult(0, null);
+      }
+      if (requestId !== latestRequest) return;
+      activeController = null;
+      render(view);
     });
   </script>
 </body>
